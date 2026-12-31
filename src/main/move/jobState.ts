@@ -22,6 +22,7 @@ export interface Job {
   closedBatches: number;
   reviewed: boolean;
   skipped: Note[];
+  receiptStale: boolean;
   finished: boolean;
 }
 
@@ -40,8 +41,12 @@ export function applyEvent(job: Job, event: JobEvent): void {
       patch(job, event.id, { status: 'copied', reason: undefined, path: event.files[0]?.rel });
       return;
     case 'failed':
-      job.copies.delete(event.id);
+      job.receiptStale = job.copies.delete(event.id) || job.receiptStale;
       patch(job, event.id, { status: 'failed', reason: event.reason });
+      return;
+    case 'copyLost':
+      job.receiptStale = job.copies.delete(event.id) || job.receiptStale;
+      patch(job, event.id, { reason: event.reason });
       return;
     case 'retry':
       for (const id of event.ids) patch(job, id, { status: 'pending', reason: undefined });
@@ -83,6 +88,7 @@ export function foldJob(id: string, events: JobEvent[]): Job | null {
     copies: new Map(),
     requested: new Set(),
     closedBatches: 0,
+    receiptStale: false,
     finished: false,
   };
   for (const event of rest) applyEvent(job, event);

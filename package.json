@@ -1,6 +1,6 @@
 {
   "name": "imm",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "description": "imm (iCloud Media Mover): move iCloud photos and videos to another drive.",
   "main": "dist-electron/main/index.js",

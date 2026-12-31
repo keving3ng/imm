@@ -136,6 +136,7 @@ export function ProgressStep(props: Props) {
       <p role="status">
         {done} of {job.items.length} done
         {state.current && `. Now: ${state.current.name}`}
+        {state.running === 'checking' && '. Checking earlier copies on the drive again…'}
         {state.running === 'removing' && '. Checking before removing from Photos…'}
         {state.running === 'pausing' && '. Pausing after this item…'}
       </p>

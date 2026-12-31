@@ -67,6 +67,7 @@ export class Mover {
   private stopReason: string | null = null;
   private busy = false;
   private destinationChecked = false;
+  private readonly intact = new Set<string>();
 
   constructor(private readonly options: MoverOptions) {
     this.log = new JobLog(path.join(options.dataFolder, 'jobs'));
@@ -135,7 +136,7 @@ export class Mover {
   }
 
   pause(): void {
-    if (this.running !== 'copying' && this.running !== 'removing') return;
+    if (this.running !== 'copying' && this.running !== 'checking' && this.running !== 'removing') return;
     this.running = 'pausing';
     this.changed();
   }
@@ -151,6 +152,7 @@ export class Mover {
   private async runJob(): Promise<string[]> {
     const job = this.requireIdleJob();
     const before = new Set(this.removedIds(job));
+    this.intact.clear();
     this.running = 'copying';
     this.stopReason = null;
     this.changed();
@@ -176,9 +178,9 @@ export class Mover {
     if (batchItems(job).every((item) => item.action === 'delete')) await this.deleteBatch(job);
     else await this.moveBatch(job);
     if (batchItems(job).some(outstanding)) return false;
-    await this.closeBatch();
+    const closed = await this.closeBatch(job);
     this.changed();
-    return true;
+    return closed;
   }
 
   private async moveBatch(job: Job): Promise<void> {
@@ -239,7 +241,7 @@ export class Mover {
       const ids = batchItems(job).filter((item) => item.status === 'copied' && shown.has(item.id)).map((item) => item.id);
       await this.removeCopied(job, ids);
       const left = batchItems(job).filter((item) => item.status !== 'removed' && item.status !== 'gone');
-      if (!left.length) await this.closeBatch();
+      if (!left.length) await this.closeBatch(job);
     } catch (error) {
       this.stopReason = message(error);
     } finally {
@@ -310,7 +312,7 @@ export class Mover {
     }
     const ids = batchItems(job).filter(outstanding).map((item) => item.id);
     if (ids.length) await this.record({ type: 'kept', ids });
-    await this.closeBatch();
+    await this.closeBatch(job);
     this.stopReason = null;
     this.changed();
   }
@@ -367,9 +369,34 @@ export class Mover {
     applyEvent(this.job, event);
   }
 
-  private async closeBatch(): Promise<void> {
-    if (!this.job) return;
-    await this.record({ type: 'batchClosed', batch: this.job.closedBatches });
+  private async closeBatch(job: Job): Promise<boolean> {
+    const isLast = job.closedBatches === job.batches.length - 1;
+    if (isLast && !(await this.recheckEarlierCopies(job))) return false;
+    await this.record({ type: 'batchClosed', batch: job.closedBatches });
+    return true;
+  }
+
+  private async recheckEarlierCopies(job: Job): Promise<boolean> {
+    const earlier = [...job.items.values()].filter((item) => job.copies.has(item.id) && !this.intact.has(item.id));
+    if (!earlier.length && !job.receiptStale) return true;
+    if (this.pausing()) return false;
+    const before = this.running;
+    this.running = 'checking';
+    try {
+      await this.requireDrive(job);
+      for (const item of earlier) {
+        if (this.pausing()) return false;
+        this.current = { name: item.name, progress: 0 };
+        this.changed();
+        await this.driveProblem(job, item.id);
+      }
+      await this.writeReceipt();
+      return true;
+    } finally {
+      this.running = before;
+      this.current = null;
+      this.changed();
+    }
   }
 
   private async requireDrive(job: Job, folder = job.folder): Promise<void> {
@@ -411,6 +438,7 @@ export class Mover {
       this.requireComplete(item, asset, files);
       const written = await this.writeItem(job, item, asset, files);
       await this.record({ type: 'copied', id: item.id, modified: asset.modified, resources: asset.resources, files: written });
+      this.intact.add(item.id);
     } catch (error) {
       if (stopsRun(error)) throw new StopRun(`Copying stopped: ${message(error)}`, { cause: error });
       await this.requireDrive(job);
@@ -500,15 +528,29 @@ export class Mover {
       await this.record({ type: 'failed', id, reason: 'It changed in Photos after it was copied. Copy it again.' });
       return 'It changed in Photos after it was copied. Copy it again.';
     }
-    for (const file of copy.files) {
+    return this.driveProblem(job, id);
+  }
+
+  private async driveProblem(job: Job, id: string): Promise<string | null> {
+    for (const file of job.copies.get(id)?.files ?? []) {
       const target = path.join(job.folder, file.rel);
-      const matches = (await isRealFile(job.folder, file.rel)) && (await this.options.drive.hash(target)) === file.sha256;
-      if (matches) continue;
+      const problem = await isRealFile(job.folder, file.rel)
+        .then(async (real) => (real && (await this.options.drive.hash(target)) === file.sha256 ? null : 'Its copy on the drive is missing or different.'))
+        .catch((error: unknown) => `Its copy on the drive could not be read: ${message(error)}.`);
+      if (!problem) continue;
       await this.requireDrive(job);
-      await this.record({ type: 'failed', id, reason: 'Its copy on the drive is missing or different. Copy it again.' });
-      return 'Its copy on the drive is missing or different. Copy it again.';
+      return this.recordLostCopy(job, id, problem);
     }
+    this.intact.add(id);
     return null;
+  }
+
+  private async recordLostCopy(job: Job, id: string, problem: string): Promise<string> {
+    const status = job.items.get(id)?.status;
+    const hasLeftPhotos = status === 'removed' || status === 'gone';
+    const reason = `${problem} ${hasLeftPhotos ? 'Look for the original in Recently Deleted in Photos.' : 'Copy it again.'}`;
+    await this.record({ type: hasLeftPhotos ? 'copyLost' : 'failed', id, reason });
+    return reason;
   }
 
   private async stillRemovable(ids: string[]): Promise<string[]> {
@@ -543,7 +585,7 @@ export class Mover {
     await this.requireDrive(job);
     const folder = await ensureFolder(job.folder, path.join(ARCHIVE_FOLDER, 'Move records'));
     const lines = [...job.items.values()].map((item) => {
-      const copied = job.copies.get(item.id)?.files.map((file) => file.rel).join(', ') ?? 'not copied';
+      const copied = job.copies.get(item.id)?.files.map((file) => file.rel).join(', ') ?? (item.status === 'removed' || item.status === 'gone' ? 'copy missing or different' : 'not copied');
       const files = item.action === 'delete' ? 'deleted without a copy' : copied;
       const photos = item.status === 'removed' || item.status === 'gone' ? 'no longer in Photos' : 'still in Photos';
       return `${item.name} | ${item.day ?? 'no date'} | ${files} | ${photos}`;
@@ -554,5 +596,6 @@ export class Mover {
     await fs.rm(record, { force: true });
     await fs.writeFile(summary, `imm (iCloud Media Mover) move record\nName | Date | Files on this drive | Photos\n${lines.join('\n')}\n`, { flag: 'wx' });
     await fs.writeFile(record, await this.log.text(job.id), { flag: 'wx' });
+    job.receiptStale = false;
   }
 }

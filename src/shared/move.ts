@@ -109,7 +109,7 @@ export interface JobView {
 
 export interface MoveState {
   job: JobView | null;
-  running: 'copying' | 'removing' | 'confirming' | 'pausing' | null;
+  running: 'copying' | 'checking' | 'removing' | 'confirming' | 'pausing' | null;
   current: { name: string; progress: number } | null;
   stopReason: string | null;
   testMode: boolean;

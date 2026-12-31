@@ -198,6 +198,12 @@ describe('the guided run', () => {
     expect(button('Pause')).toBeDisabled();
   });
 
+  it('says it is reading earlier copies again, and lets the person pause (ICLOUDMOVE-29)', async () => {
+    install({ moveState: async () => ({ ...idle, running: 'checking', current: { name: 'IMG_A.JPG', progress: 0 }, job: job({}) }) });
+    expect(await screen.findByText(/Now: IMG_A\.JPG\. Checking earlier copies on the drive again/)).toBeInTheDocument();
+    expect(button('Pause')).toBeEnabled();
+  });
+
   it('reopens an interrupted run at its progress and shows why it stopped', async () => {
     const items = [{ ...libraryItem('A', 1000), bytes: 1000, sizeUnknown: false, sharing: 'none' as const, status: 'failed' as const, reason: 'network lost' }];
     install({ moveState: async () => ({ ...idle, stopReason: 'The drive is not connected.', job: job({ items }) }) });

@@ -511,6 +511,154 @@ describe('a run with a different action for each item', () => {
   });
 });
 
+describe('a resumed run whose earlier copies were spoiled (ICLOUDMOVE-29)', () => {
+  const PARTS = [
+    { name: 'IMG_1.HEIC', type: 'photo', content: 'still' },
+    { name: 'IMG_1.MOV', type: 'pairedVideo', content: 'motion' },
+    { name: 'IMG_1.DNG', type: 'alternatePhoto', content: 'raw' },
+    { name: 'FullSizeRender.jpg', type: 'editedPhoto', content: 'edited' },
+  ];
+  const remove = (name: string) => fs.rm(copyOf(name));
+  const overwrite = (name: string) => fs.writeFile(copyOf(name), 'x');
+  const spoiled = ['IMG_1.HEIC', 'IMG_1.MOV', 'IMG_1.DNG', 'IMG_1_edited.jpg', 'IMG_1.photos.json'].flatMap((name) => [
+    { name, damage: 'missing', spoil: remove },
+    { name, damage: 'changed', spoil: overwrite },
+  ]);
+  const actions = ['move', 'moveDelete'] as const;
+
+  const stoppedAfterFirst = async (action: MoveItem['action']) => {
+    await fake({ items: { A: { files: PARTS } } });
+    const mover = await openMover();
+    await mover.start([item('A', { action }), item('B', { action })], destination(), 'month');
+    const copy = drive.copy;
+    const spy = vi.spyOn(drive, 'copy').mockImplementation(async (source, to) => {
+      if (to.includes('IMG_B')) throw new HelperError('unplugged', 6);
+      return copy(source, to);
+    });
+    await mover.run();
+    spy.mockRestore();
+    expect(statuses(mover)).toEqual([['A', 'copied'], ['B', 'pending']]);
+    return mover;
+  };
+
+  const expectFirstFailed = async (mover: Mover) => {
+    expect(mover.state().job).toMatchObject({ phase: 'done', copied: { count: 1 }, failed: 1 });
+    expect(mover.state().job?.items.find(({ id }) => id === 'A')?.reason).toMatch(/missing or different/);
+    expect(await removedFromPhotos()).not.toContain('A');
+    await expect(mover.finish()).resolves.not.toContain('A');
+  };
+
+  it.each(actions.flatMap((action) => spoiled.map((entry) => ({ action, ...entry }))))(
+    'reports a $action item as failed when $name is $damage',
+    async ({ action, name, spoil }) => {
+      await stoppedAfterFirst(action);
+      await spoil(name);
+      const reopened = await openMover();
+      await reopened.run();
+      await expectFirstFailed(reopened);
+    },
+  );
+
+  it('notices it when the run is resumed without reopening the app', async () => {
+    const mover = await stoppedAfterFirst('move');
+    await remove('IMG_1.MOV');
+    await mover.run();
+    await expectFirstFailed(mover);
+  });
+
+  it.each([
+    ['resuming', (mover: Mover) => mover.run()],
+    ['keeping the rest', (mover: Mover) => mover.keep()],
+  ])('notices it in a chunk that was already closed, when %s ends the run', async (_case, end) => {
+    await fake({ decline: true });
+    const first = await openMover();
+    await first.start([item('A', { action: 'move' }), item('C', { action: 'delete' })], destination(), 'month');
+    await first.run();
+    expect(first.state().job).toMatchObject({ phase: 'run', batch: 2 });
+    await remove('IMG_A.JPG');
+    await fake({});
+    const reopened = await openMover();
+    await end(reopened);
+    expect(reopened.state().job).toMatchObject({ phase: 'done', copied: { count: 0 }, failed: 1 });
+  });
+
+  const stoppedAtDeletion = async (action: MoveItem['action']) => {
+    await fake({ decline: action === 'move' });
+    const mover: Mover = await openMover(currentSharing, (state) => {
+      if (state.running === 'removing' && state.job?.stage === 'delete') mover.pause();
+    });
+    await mover.start([item('A', { action }), item('C', { action: 'delete' })], destination(), 'month');
+    await mover.run();
+    await fake({});
+    expect(mover.state().job).toMatchObject({ phase: 'run', batch: 2 });
+  };
+  const receipt = async () => {
+    const folder = path.join(target, 'iCloud Media Mover', 'Move records');
+    const name = (await fs.readdir(folder)).find((entry) => entry.endsWith('.txt')) ?? '';
+    return fs.readFile(path.join(folder, name), 'utf8');
+  };
+
+  it('warns about an item already removed from Photos, and points to Recently Deleted', async () => {
+    await stoppedAtDeletion('moveDelete');
+    await remove('IMG_A.JPG');
+    const reopened = await openMover();
+    await reopened.run();
+    expect(reopened.state().job).toMatchObject({ phase: 'done', copied: { count: 0 }, removed: { count: 2 } });
+    expect(reopened.state().job?.items).toMatchObject([{ id: 'A', status: 'removed', reason: expect.stringMatching(/Recently Deleted/) }]);
+    expect(await receipt()).toMatch(/IMG_A\.JPG \| 2021-03-04 \| copy missing or different/);
+  });
+
+  it('fails an item whose copy cannot be read and still finishes the run', async () => {
+    await stoppedAtDeletion('move');
+    const reopened = await openMover();
+    const spy = vi.spyOn(drive, 'hash').mockRejectedValue(new HelperError('Permission denied', 13));
+    await reopened.run();
+    spy.mockRestore();
+    expect(reopened.state().job).toMatchObject({ phase: 'done', copied: { count: 0 }, failed: 1 });
+    expect(reopened.state().job?.items[0].reason).toMatch(/could not be read: Permission denied/);
+  });
+
+  it('corrects the record on the drive after the drive dropped out before it was written', async () => {
+    await stoppedAtDeletion('move');
+    await remove('IMG_A.JPG');
+    const reopened: Mover = await openMover(currentSharing);
+    let checks = 0;
+    const spy = vi.spyOn(drive, 'volume').mockImplementation(async () => {
+      if (reopened.state().running === 'checking') checks += 1;
+      if (checks > 2) throw new Error('no such volume');
+      return volume('SPARE');
+    });
+    await reopened.run();
+    spy.mockRestore();
+    expect(reopened.state().job).toMatchObject({ phase: 'run', failed: 1 });
+    const again = await openMover();
+    await again.run();
+    expect(again.state().job?.phase).toBe('done');
+    expect(await receipt()).toMatch(/IMG_A\.JPG \| 2021-03-04 \| not copied/);
+  });
+
+  it('does not call the run done while the drive is unplugged or the check is paused', async () => {
+    await fake({ decline: true });
+    const first = await openMover();
+    await first.start([item('A', { action: 'move' }), item('B', { action: 'move' }), item('C', { action: 'delete' })], destination(), 'month');
+    await first.run();
+    await fake({});
+    let pauseNow = true;
+    const reopened: Mover = await openMover(currentSharing, (state) => {
+      if (pauseNow && state.running === 'checking') reopened.pause();
+    });
+    await reopened.run();
+    expect(reopened.state()).toMatchObject({ running: null, job: { phase: 'run' } });
+    pauseNow = false;
+    connected = false;
+    await reopened.run();
+    expect(reopened.state()).toMatchObject({ stopReason: expect.stringMatching(/not connected/), job: { phase: 'run' } });
+    connected = true;
+    await reopened.run();
+    expect(reopened.state().job).toMatchObject({ phase: 'done', copied: { count: 2 }, failed: 0 });
+  });
+});
+
 describe('the app’s own files', () => {
   const linkedAway = async (name: string) => {
     const precious = path.join(root, 'precious');

@@ -27,6 +27,7 @@ export type JobEvent =
   | { type: 'planned'; id: string; files: CopiedFile[] }
   | { type: 'copied'; id: string; modified: string; resources: string[]; files: CopiedFile[] }
   | { type: 'failed'; id: string; reason: string }
+  | { type: 'copyLost'; id: string; reason: string }
   | { type: 'retry'; ids: string[] }
   | { type: 'held'; id: string; reason: string }
   | { type: 'kept'; ids: string[] }
