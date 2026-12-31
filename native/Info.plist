@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.kgeng.imm.photos-helper</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>imm (iCloud Media Mover) copies the photos and videos you mark to your drive, and removes them from Photos only when you ask.</string>
+</dict>
+</plist>

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+dist-self-check/
+release/
+release.noindex/
+.DS_Store
+*.log
+release-test/
+dist-helper/

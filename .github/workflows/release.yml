@@ -1,0 +1,53 @@
+name: Build draft release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx install-electron
+      - run: npm run build
+      - run: npm test
+      - run: npm run package
+      - run: npm run check:package
+      - run: cd release.noindex && shasum -a 256 *.dmg > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-app
+          path: |
+            release.noindex/*.dmg
+            release.noindex/SHA256SUMS.txt
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh run download "$GITHUB_RUN_ID" --name mac-app --dir mac-app
+      - run: |
+          version=$(basename mac-app/*.dmg .dmg)
+          version=${version#imm-}
+          gh release create "v$version" mac-app/* --draft --target "$GITHUB_SHA" --title "imm $version" --notes "Draft. Write what changed, then publish by hand."

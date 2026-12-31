@@ -1,0 +1,49 @@
+{
+  "name": "imm",
+  "version": "0.2.4",
+  "private": true,
+  "description": "imm (iCloud Media Mover): move iCloud photos and videos to another drive.",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "dev": "npm run build:helper && concurrently -k \"vite\" \"tsc -w -p tsconfig.main.json\" \"npm run build:preload -- --watch\" \"wait-on tcp:5173 dist-electron/main/index.js dist-electron/preload/index.js && VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "build:preload": "vite build --config vite.preload.config.ts",
+    "build:main": "tsc -p tsconfig.main.json && npm run build:preload",
+    "build:renderer": "tsc --noEmit -p tsconfig.json && vite build",
+    "build": "npm run build:main && npm run build:renderer && npm run build:helper",
+    "package": "node scripts/clean-build.mjs && npm run build && node scripts/write-self-check-library.mjs && electron-builder --config electron-builder.config.mjs --mac --arm64 --publish never",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
+    "lint": "eslint .",
+    "test": "eslint . && node scripts/check-test-budget.mjs && vitest run",
+    "test:watch": "vitest",
+    "check:package": "node scripts/check-package.mjs",
+    "build:helper": "node scripts/build-helper.mjs"
+  },
+  "dependencies": {
+    "all-the-cities": "^3.1.0",
+    "exifr": "^7.1.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@electron/fuses": "^2.1.3",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "eslint": "^9.39.5",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8",
+    "wait-on": "^8.0.1"
+  },
+  "license": "MIT",
+  "author": "Kevin Geng",
+  "productName": "imm"
+}
