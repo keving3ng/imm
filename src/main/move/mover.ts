@@ -536,7 +536,10 @@ export class Mover {
       const target = path.join(job.folder, file.rel);
       const problem = await isRealFile(job.folder, file.rel)
         .then(async (real) => (real && (await this.options.drive.hash(target)) === file.sha256 ? null : 'Its copy on the drive is missing or different.'))
-        .catch((error: unknown) => `Its copy on the drive could not be read: ${message(error)}.`);
+        .catch((error: unknown) => {
+          if (stopsRun(error)) throw new StopRun(`Checking stopped: ${message(error)}`, { cause: error });
+          return `Its copy on the drive could not be read: ${message(error)}.`;
+        });
       if (!problem) continue;
       await this.requireDrive(job);
       return this.recordLostCopy(job, id, problem);

@@ -618,6 +618,17 @@ describe('a resumed run whose earlier copies were spoiled (ICLOUDMOVE-29)', () =
     expect(reopened.state().job?.items[0].reason).toMatch(/could not be read: Permission denied/);
   });
 
+  it.each([6, 19])('stops without blaming the copy when the drive goes away while it is read (code %i)', async (code) => {
+    await stoppedAtDeletion('moveDelete');
+    const reopened = await openMover();
+    const spy = vi.spyOn(drive, 'hash').mockRejectedValue(new HelperError('Device not configured', code));
+    await reopened.run();
+    spy.mockRestore();
+    expect(reopened.state()).toMatchObject({ stopReason: expect.stringMatching(/Checking stopped/), job: { phase: 'run', copied: { count: 1 } } });
+    await reopened.run();
+    expect(reopened.state().job).toMatchObject({ phase: 'done', copied: { count: 1 }, items: [] });
+  });
+
   it('corrects the record on the drive after the drive dropped out before it was written', async () => {
     await stoppedAtDeletion('move');
     await remove('IMG_A.JPG');
